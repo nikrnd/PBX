@@ -1,0 +1,26 @@
+[Unit]
+Description=Centralino web console
+After=network.target centralino-asterisk.service
+Wants=centralino-asterisk.service
+
+[Service]
+Type=simple
+User=centralino
+Group=centralino
+WorkingDirectory=/srv/centralino
+Environment=TZ=Europe/Rome
+Environment=CENTRALINO_DATA_DIR=/srv/centralino/.data
+Environment=CENTRALINO_ORIGIN=http://127.0.0.1:8080
+ExecStart=/usr/bin/node /srv/centralino/server/server.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/srv/centralino/.data
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

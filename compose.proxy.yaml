@@ -1,0 +1,13 @@
+# External HTTPS proxy (e.g. NPM on 192.168.1.250).
+# Use with compose.yaml; TLS stays on the existing proxy, so no https service.
+services:
+  web:
+    pids_limit: 128
+    mem_limit: 512m
+    environment:
+      CENTRALINO_INTERNET: "1"
+      CENTRALINO_ORIGIN: ${CENTRALINO_ORIGIN:?Configura il dominio HTTPS pubblico}
+      CENTRALINO_TRUSTED_PROXY_IPS: ${CENTRALINO_TRUSTED_PROXY_IPS:?Configura IPv4 privati esatti del proxy}
+      BIND_ADDRESS: "0.0.0.0"
+      PORT: ${CENTRALINO_PORT:-8070}
+      CENTRALINO_SIP_ALLOWED_CIDRS: ${CENTRALINO_SIP_ALLOWED_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}

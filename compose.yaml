@@ -1,0 +1,138 @@
+name: centralino
+
+x-runtime: &runtime
+  user: "10001:10001"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  pids_limit: 128
+  mem_limit: 512m
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  volumes:
+    - centralino-data:/var/lib/centralino
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-environment: &environment
+  TZ: Europe/Rome
+  CENTRALINO_DATA_DIR: /var/lib/centralino
+
+# Voice and control ports chosen in .env. They are passed to every service that
+# generates or reads Asterisk files, so changing one recreates the PBX container.
+x-ports: &ports
+  CENTRALINO_SIP_PORT: ${CENTRALINO_SIP_PORT:-5060}
+  CENTRALINO_TLS_PORT: ${CENTRALINO_TLS_PORT:-5061}
+  CENTRALINO_SIP_BIND: ${CENTRALINO_SIP_BIND:-0.0.0.0}
+  CENTRALINO_RTP_START: ${CENTRALINO_RTP_START:-10000}
+  CENTRALINO_RTP_END: ${CENTRALINO_RTP_END:-10199}
+  CENTRALINO_AMI_PORT: ${CENTRALINO_AMI_PORT:-5038}
+
+x-web-image: &web-image
+  image: centralino-web:0.6.5
+  build:
+    context: .
+    dockerfile: Dockerfile
+
+services:
+  setup:
+    <<: [*runtime, *web-image]
+    profiles: [tools]
+    network_mode: none
+    stdin_open: true
+    tty: true
+    restart: "no"
+    environment:
+      <<: [*environment, *ports]
+      AST_MODULE_DIR: /usr/lib/asterisk/modules
+      AST_SOUNDS_DIR: /var/lib/asterisk
+      CENTRALINO_ORIGIN: ${CENTRALINO_ORIGIN:-http://127.0.0.1:8080}
+      CENTRALINO_SIP_ALLOWED_CIDRS: ${CENTRALINO_SIP_ALLOWED_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    command: ["node", "server/setup.mjs"]
+
+  # Optional (profile "certs"): copies the Let's Encrypt pair published by Nginx Proxy Manager
+  # into the data volume. The NPM directory is mounted read-only and the container has no network.
+  # Root is needed only to read the private key certbot writes; the copy is re-owned to the service user.
+  certsync:
+    <<: [*runtime, *web-image]
+    profiles: [certs]
+    user: "0:0"
+    network_mode: none
+    restart: unless-stopped
+    cap_drop: [ALL]
+    # DAC_OVERRIDE: root writes into the data volume owned by the service user (no network, read-only root filesystem).
+    cap_add: [CHOWN, DAC_READ_SEARCH, DAC_OVERRIDE]
+    stop_grace_period: 5s
+    environment:
+      <<: *environment
+      CENTRALINO_CERT_MOUNT: /certs-source
+      CENTRALINO_CERT_LIVE: ${CENTRALINO_CERT_LIVE:-live/npm-2}
+      CENTRALINO_CERT_INTERVAL: ${CENTRALINO_CERT_INTERVAL:-900}
+    volumes:
+      - centralino-data:/var/lib/centralino
+      - type: bind
+        source: ${CENTRALINO_NPM_LETSENCRYPT:-/var/empty}
+        target: /certs-source
+        read_only: true
+    command: ["node", "server/cert-source.mjs"]
+
+  # Runs to completion before every PBX start: aligns the generated Asterisk
+  # files with the ports in .env. It has no network and writes only the volume.
+  init:
+    <<: [*runtime, *web-image]
+    network_mode: none
+    restart: "no"
+    environment:
+      <<: [*environment, *ports]
+    command: ["node", "server/sync-config.mjs"]
+
+  pbx:
+    <<: *runtime
+    image: centralino-pbx:0.6.5
+    build:
+      context: .
+      dockerfile: docker/asterisk.Dockerfile
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      <<: [*environment, *ports]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/asterisk-health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 6
+
+  web:
+    <<: [*runtime, *web-image]
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      <<: [*environment, *ports]
+      CENTRALINO_ORIGIN: ${CENTRALINO_ORIGIN:-http://127.0.0.1:8080}
+      BIND_ADDRESS: ${BIND_ADDRESS:-127.0.0.1}
+      PORT: ${CENTRALINO_PORT:-8080}
+      CENTRALINO_INTERNET: "0"
+      CENTRALINO_TRUSTED_PROXY_IPS: ${CENTRALINO_TRUSTED_PROXY_IPS:-}
+      CENTRALINO_SIP_ALLOWED_CIDRS: ${CENTRALINO_SIP_ALLOWED_CIDRS:-127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    depends_on:
+      pbx:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "docker/web-health.mjs"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 4
+
+volumes:
+  centralino-data:

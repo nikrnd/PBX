@@ -1,0 +1,16 @@
+# Dentro il virtual host dedicato del proxy 2.
+# Sostituire dominio e IP del proxy 1; accesso solo dal proxy 1.
+location / {
+    allow 192.168.10.10;
+    deny all;
+    proxy_pass http://192.168.2.3:8070;
+    proxy_http_version 1.1;
+    proxy_set_header Host centralino.example.com;
+    proxy_set_header X-Forwarded-Host centralino.example.com;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_read_timeout 30s;
+    client_max_body_size 128k;
+}

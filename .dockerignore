@@ -1,0 +1,14 @@
+.git
+.data
+.test-data
+node_modules
+__pycache__
+**/__pycache__
+*.tar.gz
+*.zip
+.env
+.env.*
+!.env.example
+!.env.internet.example
+!.env.proxy.example
+dist/downloads

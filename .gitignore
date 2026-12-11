@@ -1,0 +1,12 @@
+.data/
+node_modules/
+__pycache__/
+*.pyc
+*.tar.gz
+*.zip
+.env*
+!\.env.example
+.test-data/
+!.env.internet.example
+!.env.proxy.example
+dist/downloads/

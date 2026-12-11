@@ -1,0 +1,14 @@
+# Dentro il virtual host HTTPS esistente del proxy 1.
+# Sostituire dominio e indirizzo/porta del proxy 2.
+location / {
+    proxy_pass http://192.168.20.10:80;
+    proxy_http_version 1.1;
+    proxy_set_header Host centralino.example.com;
+    proxy_set_header X-Forwarded-Host centralino.example.com;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Connection "";
+    proxy_cache off;
+    proxy_read_timeout 30s;
+    client_max_body_size 128k;
+}
