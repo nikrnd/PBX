@@ -54,11 +54,22 @@ RUN ./configure --prefix=/usr --libdir=/usr/lib --sysconfdir=/etc --localstatedi
 
 # Stasis and the configuration API need the XML documentation at startup.
 # Checking only the executable and .so files does not verify a runnable install.
-RUN test -s /asterisk-root/var/lib/asterisk/documentation/core-en_US.xml \
-    && grep -q 'declined_message_types' /asterisk-root/var/lib/asterisk/documentation/core-en_US.xml
+# Asterisk keeps that file parsed in memory: the long descriptions are dropped, the definitions stay.
+COPY docker/trim-docs.py /usr/src/trim-docs.py
+RUN set -eu; docs=/asterisk-root/var/lib/asterisk/documentation/core-en_US.xml; \
+    test -s "$docs"; \
+    python3 -I /usr/src/trim-docs.py "$docs" /tmp/core.xml; \
+    cat /tmp/core.xml > "$docs"; \
+    grep -q 'declined_message_types' "$docs"
+
+# Debug symbols, C headers, manual pages and the pages of the disabled HTTP server are not used at runtime.
+RUN find /asterisk-root/usr/lib /asterisk-root/usr/sbin -type f \( -name '*.so' -o -name '*.so.*' -o -path '*/sbin/*' \) \
+      -exec sh -c 'for file; do ! readelf -h "$file" >/dev/null 2>&1 || strip --strip-unneeded "$file"; done' _ {} + \
+    && rm -rf /asterisk-root/usr/include /asterisk-root/usr/share/man /asterisk-root/var/lib/asterisk/static-http
 
 FROM debian:bookworm-slim
-ENV TZ=Europe/Rome CENTRALINO_DATA_DIR=/var/lib/centralino
+# Fewer malloc arenas: with tens of mostly idle threads glibc would otherwise hold on to freed memory.
+ENV TZ=Europe/Rome CENTRALINO_DATA_DIR=/var/lib/centralino MALLOC_ARENA_MAX=2
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

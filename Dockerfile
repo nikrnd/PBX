@@ -13,7 +13,14 @@ COPY README.md INSTALLAZIONE.md .env.example .env.internet.example .env.proxy.ex
 COPY docs/ ./docs/
 RUN --network=none npm run check && npm test
 
-FROM node:24.22.2-bookworm-slim
+FROM node:24.22.2-bookworm-slim AS node
+
+# Same Debian base as the PBX image (stored once on disk), plus the Node.js executable only:
+# npm, Yarn and Corepack are not used at runtime. The base already has libstdc++ and tzdata.
+FROM debian:bookworm-slim
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/bin/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN node --version
 
 ENV NODE_ENV=production \
     CENTRALINO_DOCKER=1 \
@@ -32,7 +39,9 @@ WORKDIR /app
 COPY package.json ./
 COPY server/ ./server/
 COPY dist/ ./dist/
-COPY docker/web-health.mjs ./docker/web-health.mjs
+COPY docker/web-health.mjs docker/web-health.sh docker/certsync.sh ./docker/
 
 USER 10001:10001
-CMD ["node", "server/server.mjs"]
+ENTRYPOINT ["docker-entrypoint.sh"]
+# A smaller young generation: the console allocates little and returns memory sooner.
+CMD ["node", "--max-semi-space-size=1", "server/server.mjs"]

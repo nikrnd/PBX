@@ -33,7 +33,7 @@ x-ports: &ports
   CENTRALINO_AMI_PORT: ${CENTRALINO_AMI_PORT:-5038}
 
 x-web-image: &web-image
-  image: centralino-web:0.6.5
+  image: centralino-web:0.6.6
   build:
     context: .
     dockerfile: Dockerfile
@@ -78,7 +78,7 @@ services:
         source: ${CENTRALINO_NPM_LETSENCRYPT:-/var/empty}
         target: /certs-source
         read_only: true
-    command: ["node", "server/cert-source.mjs"]
+    command: ["sh", "docker/certsync.sh"]
 
   # Runs to completion before every PBX start: aligns the generated Asterisk
   # files with the ports in .env. It has no network and writes only the volume.
@@ -92,7 +92,7 @@ services:
 
   pbx:
     <<: *runtime
-    image: centralino-pbx:0.6.5
+    image: centralino-pbx:0.6.6
     build:
       context: .
       dockerfile: docker/asterisk.Dockerfile
@@ -128,7 +128,7 @@ services:
       pbx:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "docker/web-health.mjs"]
+      test: ["CMD", "bash", "docker/web-health.sh"]
       interval: 15s
       timeout: 5s
       start_period: 15s

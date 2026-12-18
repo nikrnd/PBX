@@ -1,6 +1,8 @@
 import './dotenv-autoload.mjs';
 import http from 'node:http';
-import { existsSync, statSync, realpathSync, createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
+import { existsSync, statSync, realpathSync, readFileSync, createReadStream } from 'node:fs';
 import { join, resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore } from './store.mjs';
@@ -24,6 +26,17 @@ const project = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const secure0 = origin => origin.protocol === 'https:';
 const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.zip': 'application/zip', '.md': 'text/markdown; charset=utf-8' };
+// The console is five small files: they stay in memory (plain and compressed) until they change on disk.
+const pages = new Map(), CACHEABLE = new Set(['.html', '.js', '.css', '.svg']);
+function page(file) {
+  const type = extname(file), stat = statSync(file);
+  if (!CACHEABLE.has(type) || stat.size > 1024 * 1024) return null;
+  const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`, known = pages.get(file);
+  if (known?.key === key) return known;
+  const plain = readFileSync(file), entry = { key, plain, gzip: gzipSync(plain, { level: 9 }), etag: `W/"${createHash('sha256').update(plain).digest('hex').slice(0, 32)}"` };
+  pages.set(file, entry); return entry;
+}
+const acceptsGzip = req => /(?:^|,)\s*gzip\s*(?:$|,|;\s*q=(?:1|0\.0*[1-9]))/i.test(req.headers['accept-encoding'] || '');
 async function body(req, limit = 128 * 1024) {
   if (!/^application\/json(?:\s*;\s*charset=utf-8)?\s*$/i.test(req.headers['content-type'] || '')) fail('È richiesto un contenuto JSON.', 415);
   if (Number(req.headers['content-length']) > limit) fail('Richiesta troppo grande.', 413);
@@ -59,11 +72,11 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
   const priorEvent=store.get('cdrEventStatus')||{};
   let eventImportAt=priorEvent.lastImportedAt||null,eventRecordAt=priorEvent.lastRecordAt||null,eventError=null;
   let applying = false, syncing = false, activeLogins = 0;
-  const ids = () => store.get('state').extensions.map(e => e.number);
+  const ids = () => store.peek('state').extensions.map(e => e.number);
   function event(f) {
     if(f.event==='Cdr'){
       try{
-        const state=store.get('state'),call=callFromCdrEvent(f,state);
+        const state=store.peek('state'),call=callFromCdrEvent(f,state);
         if(!call)eventError='Evento chiamata incompleto: aggiorna la configurazione del registro Asterisk.';
         else if(new Date(call.started).getTime()>=Date.now()-state.settings.retentionDays*86400000){store.addCall(call);eventImportAt=new Date().toISOString();eventRecordAt=!eventRecordAt||call.started>eventRecordAt?call.started:eventRecordAt;store.put('cdrEventStatus',{lastImportedAt:eventImportAt,lastRecordAt:eventRecordAt});eventError=null;}
       }catch{eventError='Impossibile conservare la chiamata. Verifica spazio e permessi del volume.';}
@@ -101,7 +114,7 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
   // Asterisk reads certificates at start-up, so the console shows when a restart is needed.
   function autoImport() {
     try {
-      if (securityOf(store.get('state')).certSource !== 'npm') return;
+      if (securityOf(store.peek('state')).certSource !== 'npm') return;
       const imported = readImport(store);
       if (!imported.pair) return;
       const installed = installedCertificate(store);
@@ -121,12 +134,21 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
   const snapshot = me => {
     readCdr();
     // Live channels and the audit log are administrator data; managers get statistics only.
-    return { me: publicMe(me), ports, state: stateFor(me, store.get('state')),
+    return { me: publicMe(me), ports, stateVersion: `${me.role}-${store.stateVersion()}`, state: stateFor(me, store.peek('state')),
       runtime: { ...runtime, connected: ami.connected, channels: can(me.role, 'calls.control') ? runtime.channels : {} },
-      calls: store.calls(), audit: can(me.role, 'audit.read') ? store.audit() : [] };
+      callsVersion: store.callsVersion(), audit: can(me.role, 'audit.read') ? store.audit() : [] };
   };
+  // The call register and the configuration are nearly the whole answer and rarely change. A console that
+  // sends back the versions it already holds (?calls=...&state=...) receives the rest and keeps its copies.
+  function sendSnapshot(res, me, { held = null, heldState = null, extra = {} } = {}) {
+    const value = { ...snapshot(me), ...extra };
+    if (heldState === value.stateVersion) delete value.state;
+    const text = JSON.stringify(value);
+    jsonText(res, 200, held === value.callsVersion ? text : `${text.slice(0, -1)},"calls":${store.callsJson()}}`);
+  }
   const accounts = createAccountRoutes({ store, internet });
-  function json(res, status, value) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)); }
+  function jsonText(res, status, text) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(text); }
+  const json = (res, status, value) => jsonText(res, status, JSON.stringify(value));
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', csp); res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
@@ -143,7 +165,16 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
         try { path = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname); } catch { fail('Percorso non valido.', 400); }
         const file = resolve(project, 'dist', '.' + path);
         if (!file.startsWith(join(project, 'dist') + '/') || !existsSync(file) || !statSync(file).isFile() || !realpathSync(file).startsWith(realpathSync(join(project, 'dist')) + '/')) fail('Risorsa non trovata.', 404);
-        res.writeHead(200, { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+        const headers = { 'Content-Type': mime[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' }, cached = page(file);
+        if (cached) {
+          headers.ETag = cached.etag; headers.Vary = 'Accept-Encoding';
+          if (req.headers['if-none-match']?.split(',').some(tag => tag.trim() === cached.etag)) { res.writeHead(304, headers); res.end(); return; }
+          const content = acceptsGzip(req) ? cached.gzip : cached.plain;
+          if (content === cached.gzip) headers['Content-Encoding'] = 'gzip';
+          headers['Content-Length'] = content.length;
+          res.writeHead(200, headers); res.end(req.method === 'HEAD' ? undefined : content); return;
+        }
+        res.writeHead(200, headers);
         if (req.method === 'HEAD') res.end(); else createReadStream(file).on('error', () => res.destroy()).pipe(res); return;
       }
       const write = !['GET', 'HEAD'].includes(req.method);
@@ -212,7 +243,7 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
         store.db.prepare('DELETE FROM sessions WHERE id=?').run(auth.id);
         res.setHeader('Set-Cookie', sessionCookie('', secure, 0)); return json(res, 200, { ok: true });
       }
-      if (req.method === 'GET' && route === '/api/state') return json(res, 200, snapshot(me));
+      if (req.method === 'GET' && route === '/api/state') return sendSnapshot(res, me, { held: url.searchParams.get('calls'), heldState: url.searchParams.get('state') });
       if (req.method === 'GET' && route === '/api/provision') {
         if (Date.now() - auth.created > 5 * 60000) fail('Per vedere le credenziali, esci e accedi di nuovo (accesso recente richiesto).', 403, 'recent_login_required');
         const state = store.get('state'); store.log('Visualizzazione credenziali telefoniche', me.username);
@@ -231,7 +262,7 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
         return;
       }
       if (req.method === 'GET' && route === '/api/security') {
-        const state = store.get('state'), certificate = installedCertificate(store);
+        const state = store.peek('state'), certificate = installedCertificate(store);
         if (certificate) delete certificate.pem;
         const probe = await tlsProbe(net.sipBind === '0.0.0.0' ? '127.0.0.1' : net.sipBind, net.tls);
         const imported = readImport(store);
@@ -273,7 +304,7 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
           catch(e) { store.db.exec('ROLLBACK'); throw e; }
           await sync();
         } finally { applying = false; }
-        return json(res, 200, snapshot(me));
+        return sendSnapshot(res, me);
       }
       if (route === '/api/call' && req.method === 'POST') {
         if (applying) fail('Configurazione in corso. Attendi.', 409);
@@ -314,7 +345,7 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
         if (imported.info.fingerprint === installed?.fingerprint) fail('Questo certificato è già installato.', 409);
         if (!isNewer(imported.info, installed)) fail('Il certificato disponibile non è più recente di quello installato.', 409);
         installCertificate(store, imported.pair, { label: 'Certificato importato da Nginx Proxy Manager', actor: me.username, revision: v.revision });
-        return json(res, 200, snapshot(me));
+        return sendSnapshot(res, me);
       }
       if (route.startsWith('/api/security')) {
         const current = () => securityOf(store.get('state'));
@@ -339,7 +370,7 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
           }, 'Certificato TLS rimosso', false, me.username);
           removeCertificate(store);
         } else fail('Risorsa non trovata.', 404);
-        return json(res, 200, snapshot(me));
+        return sendSnapshot(res, me);
       }
       // Import and export come before the generic collection routes, which would read "import" as an id.
       if (route === '/api/contacts/import' && req.method === 'POST') {
@@ -354,7 +385,7 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
           }
           return { added, skipped };
         }, 'Importazione interni in rubrica', false, me.username);
-        return json(res, 200, { ...snapshot(me), importResult: result });
+        return sendSnapshot(res, me, { extra: { importResult: result } });
       }
       const match = /^\/api\/(extensions|contacts)(?:\/([a-zA-Z0-9-]+))?$/.exec(route);
       if (match) {
@@ -376,11 +407,11 @@ export function createApplication({ directory = process.env.CENTRALINO_DATA_DIR 
           }
           if (previous) s[collection] = s[collection].map(e=>e.id===id ? entry : e); else { if (s[collection].length >= (collection === 'extensions' ? 32 : 2000)) fail('Limite elementi raggiunto.'); s[collection].push(entry); if (collection === 'extensions' && v.addContact === true) addContactIfMissing(s, { name: entry.name, phone: entry.number }); }
         }, collection === 'extensions' ? 'Modifica interni' : 'Modifica rubrica', collection === 'extensions', me.username);
-        return json(res, 200, snapshot(me));
+        return sendSnapshot(res, me);
       }
       const section = /^\/api\/(routing|trunk|settings)$/.exec(route)?.[1];
       if (section && req.method === 'PUT') {
-        store.mutate(v.revision, s => { s[section] = validateSection(section, v, s); }, `Modifica ${section}`, ['routing','trunk'].includes(section), me.username); return json(res, 200, snapshot(me));
+        store.mutate(v.revision, s => { s[section] = validateSection(section, v, s); }, `Modifica ${section}`, ['routing','trunk'].includes(section), me.username); return sendSnapshot(res, me);
       }
       fail('Risorsa non trovata.', 404);
     } catch(e) {

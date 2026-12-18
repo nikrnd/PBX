@@ -18,8 +18,8 @@ function child(t,dir,env) {
 test('real server entrypoint starts, answers health endpoint and exits cleanly on SIGTERM',{timeout:15000},async t=>{
  const dir=data(t),reservation=http.createServer();reservation.listen(0,'127.0.0.1');await once(reservation,'listening');const port=reservation.address().port;await new Promise(resolve=>reservation.close(resolve));
  const c=child(t,dir,{PORT:String(port),CENTRALINO_ORIGIN:`http://127.0.0.1:${port}`});const deadline=Date.now()+6000;
- while(!c.output.includes('Centralino 0.6.5')){if(c.p.exitCode!==null||Date.now()>deadline)throw new Error('Startup failed: '+c.output);await new Promise(resolve=>setTimeout(resolve,10));}
- const response=await rawRequest(`http://127.0.0.1:${port}/api/mode`);assert.equal(response.status,200);assert.equal((await response.json()).version,'0.6.5');c.p.kill('SIGTERM');assert.equal((await c.done)[0],0);
+ while(!c.output.includes('Centralino 0.6.6')){if(c.p.exitCode!==null||Date.now()>deadline)throw new Error('Startup failed: '+c.output);await new Promise(resolve=>setTimeout(resolve,10));}
+ const response=await rawRequest(`http://127.0.0.1:${port}/api/mode`);assert.equal(response.status,200);assert.equal((await response.json()).version,'0.6.6');c.p.kill('SIGTERM');assert.equal((await c.done)[0],0);
  const st=openStore(dir);try{assert.ok(st.users.byUsername('admin'));assert.equal(st.get('state').extensions.length,2);}finally{st.db.close();}
 });
 test('real server entrypoint rejects an invalid port and an Internet startup without MFA',{timeout:15000},async t=>{

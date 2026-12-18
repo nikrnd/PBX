@@ -69,7 +69,7 @@ export function readImport(store) {
 export const isNewer = (candidate, installed) => !installed || !!installed.error || installed.daysLeft < 0 || new Date(candidate.validFrom) >= new Date(installed.validFrom);
 
 // ------------------------------------------------------------------ service loop
-export async function run(env = process.env) {
+export async function run(env = process.env, { once = false } = {}) {
   const mount = env.CENTRALINO_CERT_MOUNT || '/certs-source', data = env.CENTRALINO_DATA_DIR || '/var/lib/centralino';
   const interval = Math.max(60, Number(env.CENTRALINO_CERT_INTERVAL) || 900) * 1000;
   let source; try { source = liveDirectory(mount, env.CENTRALINO_CERT_LIVE); } catch (error) { console.error(error.message); process.exitCode = 1; return; }
@@ -80,7 +80,8 @@ export async function run(env = process.env) {
     try { result = copyCertificates(source, target, { owner }); }
     catch (error) { result = { checkedAt: new Date().toISOString(), ok: false, error: error.message }; }
     console.log(`${result.checkedAt} ${result.ok ? (result.changed ? 'certificato copiato' : 'nessuna novità') : 'errore: ' + result.error}`);
+    if (once) return;
     await new Promise(resolve => setTimeout(resolve, interval));
   }
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) { process.umask(0o077); run(); }
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) { process.umask(0o077); run(process.env, { once: process.argv[2] === 'once' }); }

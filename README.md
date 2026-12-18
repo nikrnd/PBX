@@ -3,7 +3,7 @@
 Console web in italiano per gestire un centralino VoIP basato su **Asterisk 22 LTS**.
 Interni, gruppo di squillo, orari, segreteria, trunk SIP, rubrica e registro chiamate, tutto da browser.
 
-> **Stato:** v0.6.5. È testata a livello di API e generatore di configurazione. Prima dell'uso reale va collaudata su Asterisk e con telefoni veri (vedi [COLLAUDO](docs/COLLAUDO.md)).
+> **Stato:** v0.6.6. È testata a livello di API e generatore di configurazione. Prima dell'uso reale va collaudata su Asterisk e con telefoni veri (vedi [COLLAUDO](docs/COLLAUDO.md)).
 
 ## Cosa fa
 

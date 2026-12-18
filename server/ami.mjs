@@ -10,6 +10,9 @@ export function parseFrame(raw) {
   }
   return frame;
 }
+// Only the classes the console uses: channels (call), contacts and registrations (system), completed
+// calls (cdr) and failed logins (security). Asterisk then stops sending RTCP reports for every call.
+export const EVENT_CLASSES = 'system,call,cdr,security';
 export class AmiClient extends EventEmitter {
   constructor(config) { super(); this.config = config; this.connected = false; this.pending = new Map(); this.buffer = ''; this.stopped = false; }
   start() {
@@ -21,7 +24,7 @@ export class AmiClient extends EventEmitter {
     socket.on('timeout', () => socket.destroy());
     socket.on('connect', async () => {
       try {
-        await this.action({ Action: 'Login', Username: this.config.username, Secret: this.config.password, Events: 'on' }, true);
+        await this.action({ Action: 'Login', Username: this.config.username, Secret: this.config.password, Events: EVENT_CLASSES }, true);
         this.connected = true; this.emit('connected');
         this.ping = setInterval(() => this.action({ Action: 'Ping' }).catch(() => socket.destroy()), 15000);
         this.ping.unref();

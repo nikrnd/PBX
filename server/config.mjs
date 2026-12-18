@@ -14,6 +14,22 @@ export const reportingConfig = () => ({
  'cdr_manager.conf':'[general]\nenabled=yes\n[mappings]\nsequence => Sequence\nstart,u => StartEpoch\n',
  'cdr_custom.conf':'[mappings]\nMaster.csv => ${CSV_QUOTE(${CDR(uniqueid)})},${CSV_QUOTE(${CDR(sequence)})},${CSV_QUOTE(${CDR(src)})},${CSV_QUOTE(${CDR(dst)})},${CSV_QUOTE(${CDR(start,u)})},${CSV_QUOTE(${CDR(billsec)})},${CSV_QUOTE(${CDR(disposition)})},${CSV_QUOTE(${CDR(dcontext)})},${CSV_QUOTE(${CDR(channel)})}\n'
 });
+const LEGACY_MODULES = '[modules]\nautoload=yes\nnoload=chan_sip.so\nnoload=res_ari.so\nnoload=res_ari_channels.so\nnoload=res_http_websocket.so\nnoload=chan_iax2.so\n';
+// Modules that nothing generated here can reach: either Asterisk refuses them at every start because their
+// configuration file does not exist, or they serve dialplan applications, channels and formats that the console never
+// writes. Everything else is still loaded automatically, so a module added by a newer Asterisk is never missed.
+const UNUSED_MODULES = {
+  app: 'adsiprog agent_pool alarmreceiver amd audiosocket celgenuserevent confbridge dictate disa externalivr festival followme getcpeid mf milliwatt minivm morsecode mp3 page privacy queue sf sla sms speech_utils stasis stasis_broadcast stream_echo talkdetect test zapateller',
+  cdr: 'csv sqlite3_custom',
+  cel: 'custom manager sqlite3_custom',
+  chan: 'sip iax2 unistim audiosocket websocket rtp',
+  codec: 'adpcm g722 g726 ilbc lpc10',
+  format: 'g719 g723 g726 g729 h263 h264 ilbc siren14 siren7 vox',
+  func: 'aes blacklist dialgroup enum iconv pitchshift scramble srv sysinfo talkdetect',
+  pbx: 'ael dundi loopback realtime spool',
+  res: 'ael_share aeap agi ari ari_applications ari_asterisk ari_bridges ari_channels ari_device_states ari_endpoints ari_events ari_model ari_playbacks ari_recordings ari_sounds audiosocket calendar clialiases config_sqlite3 fax hep hep_pjsip hep_rtcp http_websocket phoneprov pjsip_config_wizard pjsip_history pjsip_notify pjsip_phoneprov_provider pjsip_publish_asterisk pjsip_transport_websocket prometheus rtp_multicast speech speech_aeap stasis_broadcast stasis_playback stasis_recording stasis_snoop statsd stun_monitor tonedetect websocket_client',
+};
+export const modulesConfig = () => '[modules]\nautoload=yes\n' + Object.entries(UNUSED_MODULES).flatMap(([kind, names]) => names.split(' ').map(name => `noload=${kind}_${name}.so\n`)).join('');
 export function repairReporting(store) {
  const root=join(store.dir,'asterisk');mkdirSync(join(root,'log','cdr-custom'),{recursive:true,mode:0o700});
  for(const [name,value] of Object.entries(reportingConfig())){
@@ -153,6 +169,10 @@ export function syncRuntime(store, net = runtimeConfig()) {
     let current = null; try { current = readFileSync(join(root, name), 'utf8'); } catch {}
     if (current !== null && current !== wrapperFile(root, name)) { atomicWrite(join(root, name), wrapperFile(root, name)); changed.push(`${name} (wrapper)`); }
   }
+  // Installations created before 0.6.6 load every module: switch them too, unless the file was edited by hand.
+  try { if (readFileSync(join(root, 'modules.conf'), 'utf8') === LEGACY_MODULES) { atomicWrite(join(root, 'modules.conf'), modulesConfig()); changed.push('modules.conf'); } } catch {}
+  // Asterisk does not create the folder of the call journal and silently loses the records without it.
+  mkdirSync(join(root, 'log', 'cdr-custom'), { recursive: true, mode: 0o700 });
   writeBansFile(root, activeBanIps(store.db));
   const active = join(root, 'current', 'pjsip.conf');
   if (existsSync(active)) {
@@ -171,7 +191,7 @@ export function syncRuntime(store, net = runtimeConfig()) {
 export function bootstrapAsterisk(store, options = {}) {
   const net = options.net || runtimeConfig();
   const root = join(store.dir, 'asterisk');
-  for (const dir of ['run', 'log', 'spool', 'lib', 'cache', 'keys', 'tls', 'bans']) mkdirSync(join(root, dir), { recursive: true, mode: 0o700 });
+  for (const dir of ['run', 'log', 'log/cdr-custom', 'spool', 'lib', 'cache', 'keys', 'tls', 'bans']) mkdirSync(join(root, dir), { recursive: true, mode: 0o700 });
   let ami = store.get('ami');
   if (!ami) { ami = { host: '127.0.0.1', port: net.ami, username: 'centralino', password: randomBytes(32).toString('hex') }; store.put('ami', ami); }
   else if (ami.port !== net.ami) { ami = { ...ami, port: net.ami }; store.put('ami', ami); }
@@ -179,7 +199,7 @@ export function bootstrapAsterisk(store, options = {}) {
   const files = {
     'asterisk.conf': `[directories]\n${Object.entries(paths).map(([k,v])=>`${k} => ${v}`).join('\n')}\n[options]\nverbose=2\ndebug=0\nmaxcalls=16\n`,
     ...runtimeFiles(ami, net),
-    'modules.conf': '[modules]\nautoload=yes\nnoload=chan_sip.so\nnoload=res_ari.so\nnoload=res_ari_channels.so\nnoload=res_http_websocket.so\nnoload=chan_iax2.so\n',
+    'modules.conf': modulesConfig(),
     'http.conf': '[general]\nenabled=no\n',
     ...reportingConfig(),
     'features.conf': '[general]\nfeaturedigittimeout=1500\n[featuremap]\nblindxfer=##\natxfer=*2\n',

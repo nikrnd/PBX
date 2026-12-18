@@ -61,7 +61,7 @@ test('saving preferences preserves the unsaved SIP line and its password on the 
 test('a pending refresh cannot discard edits typed while its HTTP request is in flight',async t=>{
   const f=await fixture(t),u=await ui(t,f,'settings'),fetch=u.w.fetch;
   let release,started;const ready=new Promise(r=>started=r),gate=new Promise(r=>release=r);
-  u.w.fetch=async(path,options)=>{const response=await fetch(path,options);if(path==='/api/state'){started();await gate;}return response;};
+  u.w.fetch=async(path,options)=>{const response=await fetch(path,options);if(path.split('?')[0]==='/api/state'){started();await gate;}return response;};
   const pending=u.poll();await ready;u.edit(u.$('#settings-form'),'company','Bozza durante aggiornamento');release();await pending;
   assert.equal(u.$('#settings-form [name="company"]').value,'Bozza durante aggiornamento');
 });

@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 for (const dir of ['server', 'tests', 'tools', 'docker', 'dist']) {
   for (const file of readdirSync(dir).filter(x => /\.(mjs|js)$/.test(x))) {
@@ -8,7 +8,9 @@ for (const dir of ['server', 'tests', 'tools', 'docker', 'dist']) {
 }
 for (const dir of ['docker', 'tools']) {
   for (const file of readdirSync(dir).filter(x => x.endsWith('.sh'))) {
-    const result = spawnSync('sh', ['-n', `${dir}/${file}`], { stdio: 'inherit' });
+    // Each script is checked by the shell named in its first line.
+    const shell = readFileSync(`${dir}/${file}`, 'utf8').startsWith('#!/bin/bash') ? 'bash' : 'sh';
+    const result = spawnSync(shell, ['-n', `${dir}/${file}`], { stdio: 'inherit' });
     if (result.status !== 0) process.exit(result.status || 1);
   }
 }

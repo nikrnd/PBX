@@ -39,9 +39,13 @@ const iconPaths = {
 };
 const icon = (name, cls='') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]||iconPaths.info}</svg>`;
 const id = () => crypto.randomUUID();
-const fmtTime = date => new Intl.DateTimeFormat('it-IT',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Rome'}).format(new Date(date));
-const fmtDate = date => new Intl.DateTimeFormat('it-IT',{day:'2-digit',month:'short',timeZone:'Europe/Rome'}).format(new Date(date));
-const dayKey = date => new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Europe/Rome'}).format(new Date(date));
+// Building a formatter is expensive and the register has up to 2000 rows: create each one once.
+const timeFormat = new Intl.DateTimeFormat('it-IT',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Rome'});
+const dateFormat = new Intl.DateTimeFormat('it-IT',{day:'2-digit',month:'short',timeZone:'Europe/Rome'});
+const dayFormat = new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Europe/Rome'});
+const fmtTime = date => timeFormat.format(new Date(date));
+const fmtDate = date => dateFormat.format(new Date(date));
+const dayKey = date => dayFormat.format(new Date(date));
 const duration = secs => `${Math.floor(secs/60)}:${String(Math.floor(secs%60)).padStart(2,'0')}`;
 const initials = value => value.split(/\s+/).map(s=>s[0]).slice(0,2).join('').toUpperCase();
 const normalPhone = value => String(value||'').replace(/[\s().-]/g,'');
@@ -57,7 +61,7 @@ const storageKey = 'centralino.preview.v1';
 let memoryOnly = false;
 let lastActivity = Date.now(), lastHeartbeat = 0;
 const formBaselines = new WeakMap(), drafts = new Map(), formMessages = new Map();
-let writing = false, polling = false, stateEpoch = 0;
+let writing = false, polling = false, stateEpoch = 0, lastShown = '';
 const editableForm = form => /^(routing|settings|trunk|security)-form$/.test(form?.getAttribute('id') || '');
 const formValues = form => [...new FormData(form).entries()];
 const signature = values => JSON.stringify(values);
@@ -92,16 +96,25 @@ document.addEventListener('input',changedForm);
 document.addEventListener('change',changedForm);
 window.addEventListener('beforeunload',event=>{rememberPage();if(drafts.size||writing){event.preventDefault();event.returnValue='';}});
 async function pollState() {
+ // Nobody is looking at a hidden tab: it catches up as soon as it becomes visible again.
+ if(document.visibilityState==='hidden')return;
  rememberPage();
  if(polling||writing||mode!=='local'||!data)return;
  const epoch=stateEpoch;polling=true;
  try{
-  const next=await api('state');rememberPage();if(epoch!==stateEpoch||writing||mode!=='local'||!data)return;
+  // Register and configuration are sent again only when they changed.
+  const held=data.callsVersion&&data.stateVersion,next=await api('state'+(held?`?calls=${encodeURIComponent(data.callsVersion)}&state=${encodeURIComponent(data.stateVersion)}`:''));
+  rememberPage();if(epoch!==stateEpoch||writing||mode!=='local'||!data)return;
+  // A save completed meanwhile may have replaced our copies: without a match, wait for the next refresh.
+  if(!next.calls){if(data.callsVersion!==next.callsVersion)return;next.calls=data.calls;}
+  if(!next.state){if(data.stateVersion!==next.stateVersion)return;next.state=data.state;}
   // Telemetry continues while a configuration draft or edit dialog is open.
   // Keep its configuration revision so another session cannot be overwritten.
   const modalOpen=$('#modal').open,editing=editableForm(document.activeElement?.closest('form'));
-  const keptUsers=data.users,keptSec=data.sec;data=drafts.size||modalOpen?{...next,state:data.state}:next;data.users=keptUsers;data.sec=keptSec;pollError=false;
-  if(!modalOpen&&!editing)render();
+  const keptUsers=data.users,keptSec=data.sec;data=drafts.size||modalOpen?{...next,state:data.state,stateVersion:data.stateVersion}:next;data.users=keptUsers;data.sec=keptSec;pollError=false;
+  // Rebuild the page only when something visible could differ (the day matters for today's figures).
+  const shown=JSON.stringify([dayKey(new Date()),{...data,calls:undefined}]);
+  if(!modalOpen&&!editing&&shown!==lastShown){render();lastShown=shown;}
  }catch(e){if(e.status!==401&&epoch===stateEpoch&&data){pollError=true;if(!$('#modal').open&&!editableForm(document.activeElement?.closest('form')))render();}}
  finally{polling=false;}
 }
@@ -109,7 +122,7 @@ function activity(){if(mode!=='local'||!data)return;lastActivity=Date.now();if(l
 document.addEventListener('pointerdown',activity,{passive:true});
 document.addEventListener('keydown',activity,{passive:true});
 function checkIdle(){if(mode==='local'&&data&&Date.now()-lastActivity>=30*60000){$('#modal').close();loginPage('Sessione chiusa dopo 30 minuti di inattività.');}}
-document.addEventListener('visibilitychange',checkIdle);
+document.addEventListener('visibilitychange',()=>{checkIdle();if(!document.hidden)pollState();});
 setInterval(checkIdle,15000);
 function example() {
   const now = new Date();
@@ -200,6 +213,7 @@ function setMenu(open, restoreFocus = true) {
 }
 window.addEventListener('resize', () => { if (data) setMenu(menuOpen, false); });
 function render(){
+  lastShown='';
   if(!data)return;
   rememberPage();
   const focus=document.activeElement?.id, selection=document.activeElement?.selectionStart;
@@ -226,7 +240,7 @@ function render(){
       <button class="mobile-toggle icon-btn" id="menu-toggle" aria-label="Apri menu" aria-controls="sidebar" aria-expanded="false" data-action="menu">${icon('menu')}</button>
       <div class="breadcrumb">${icon('office')}<span class="breadcrumb-workspace">Workspace</span><span class="breadcrumb-separator">/</span><b>${titles[page]}</b></div>
       <div class="topbar-right"><div class="connection-status">${badge(connection,connected?'green':'amber',connected?'check':mode==='demo'?'info':'server')}<span class="connection-indicator ${connected?'is-connected':''}" role="img" aria-label="${connection}" title="${connection}"></span></div>${isAdmin()?`<button class="search-trigger" data-action="search" aria-label="Cerca nel centralino">${icon('search')}<span>Cerca nel centralino...</span><kbd>⌘ K</kbd></button>`:''}<span class="top-divider"></span><button class="icon-btn activity-trigger" data-action="activity" aria-label="Attività del sistema">${icon('bell')}</button></div>
-    </header><div class="content">${pollError?'<div class="error">Collegamento al servizio interrotto. Gli stati visualizzati potrebbero non essere aggiornati.</div>':''}${mode==='local'&&s.appliedRevision!==s.revision?`<div class="apply-bar">${icon('info')}<span>Modifiche salvate. Applica la configurazione per attivarle su Asterisk.</span>${btn('apply','Applica modifiche','check','secondary')}</div>`:''}${({overview,calls:callPage,extensions:extensionPage,contacts:contactPage,routing:routingPage,settings:settingsPage,security:securityPage,users:usersPage,account:accountPage,help:helpPage}[page])()}<footer class="footer"><span>${icon('leaf')} Semplice da usare. Fatto per connettere.</span><span>Centralino v0.6.5 · ${mode==='demo'?'Dati di esempio · Salvataggio '+(memoryOnly?'temporaneo':'nel browser'):'Dati locali · Europe/Rome'}</span></footer></div></main></div>`;
+    </header><div class="content">${pollError?'<div class="error">Collegamento al servizio interrotto. Gli stati visualizzati potrebbero non essere aggiornati.</div>':''}${mode==='local'&&s.appliedRevision!==s.revision?`<div class="apply-bar">${icon('info')}<span>Modifiche salvate. Applica la configurazione per attivarle su Asterisk.</span>${btn('apply','Applica modifiche','check','secondary')}</div>`:''}${({overview,calls:callPage,extensions:extensionPage,contacts:contactPage,routing:routingPage,settings:settingsPage,security:securityPage,users:usersPage,account:accountPage,help:helpPage}[page])()}<footer class="footer"><span>${icon('leaf')} Semplice da usare. Fatto per connettere.</span><span>Centralino v0.6.6 · ${mode==='demo'?'Dati di esempio · Salvataggio '+(memoryOnly?'temporaneo':'nel browser'):'Dati locali · Europe/Rome'}</span></footer></div></main></div>`;
   enhanceForms();
   if(page==='users')loadUsers();
   if(page==='security')loadSecurity();
@@ -436,7 +450,7 @@ document.addEventListener('click',async event=>{
   if(a==='download-kit'){const link=document.createElement('a');link.href='/downloads/centralino-kit.zip';link.download='centralino-kit.zip';document.body.append(link);link.click();link.remove();return;}
   if(a==='refresh'){if(writing)return;rememberPage();const epoch=++stateEpoch;if(mode==='local'){const next=await api('state');if(epoch!==stateEpoch||!data)return;data=next;}pollError=false;render();toast(mode==='demo'?'Anteprima aggiornata. Nessun dispositivo fisico collegato.':'Dati aggiornati.');return;}
   if(a==='activity'){modal('Le ultime attività','Modifiche e accessi al centralino.',`<div class="activity-list">${activityMarkup()}</div>`);return;}
-  if(a==='about'){modal('La console, prima del collegamento.','Anteprima privata · versione 0.6.5',`<p>Questa versione online ti permette di esplorare le funzioni e modificare i dati di esempio. Le chiamate e le verifiche SIP funzionano nel servizio locale incluso nel progetto.</p><div class="callout">Le modifiche restano in questo browser. Non passano automaticamente alla tua installazione del centralino.</div>`,`<button class="btn btn-primary" data-action="close">Chiaro</button>`);return;}
+  if(a==='about'){modal('La console, prima del collegamento.','Anteprima privata · versione 0.6.6',`<p>Questa versione online ti permette di esplorare le funzioni e modificare i dati di esempio. Le chiamate e le verifiche SIP funzionano nel servizio locale incluso nel progetto.</p><div class="callout">Le modifiche restano in questo browser. Non passano automaticamente alla tua installazione del centralino.</div>`,`<button class="btn btn-primary" data-action="close">Chiaro</button>`);return;}
   if(a==='reset-demo'){modal('Ripartiamo dagli esempi?','Le modifiche di questo browser verranno eliminate.','<p>Verranno ripristinati interni, contatti, registro e impostazioni dimostrative.</p>',cancelBtn+'<button class="btn btn-danger" data-action="reset-confirm">Ripristina</button>');return;}
   if(a==='reset-confirm'){data=example();persist();$('#modal').close();render();toast('Dati di esempio ripristinati.');return;}
   if(a==='apply'){el.disabled=true;data=await api('apply','POST',{revision:data.state.revision});render();toast('Configurazione ricaricata. Verifica gli stati e completa il collaudo telefonico.');return;}
@@ -616,7 +630,7 @@ function recoveryModal(codes){modal('2FA attiva','Conserva questi codici di recu
 function mfaDisableModal(){modal('Disattiva la 2FA','Servono la password e un codice valido.',`<div class="field"><label for="f-password">Password</label><input id="f-password" name="password" type="password" autocomplete="current-password" required maxlength="256"></div><div class="field"><label for="f-otp">Codice 2FA o di recupero</label><input id="f-otp" name="otp" autocomplete="one-time-code" required maxlength="19"></div>`,cancelBtn+'<button class="btn btn-danger" type="submit">Disattiva</button>','mfa-disable-form');}
 function forcePasswordPage(me){
  setMenu(false,false);stateEpoch++;forcedUser=me;data=null;clearInterval(init.timer);$('#modal').close();
- $('#app').innerHTML=`<div class="login-page"><aside class="login-art"><a class="brand" href="/"><img src="/favicon.svg" alt="">centralino</a><div><h1>Scegli la tua<br>password.</h1><p>La password iniziale è stata scelta da un amministratore.<br>Per continuare, impostane una tua.</p></div><small>La tua console VoIP · v0.6.5</small></aside><main class="login-panel"><form id="password-form" class="login-form"><div class="eyebrow">PRIMO ACCESSO</div><h2>Cambia la password.</h2><p>Ciao ${esc(me.displayName)}: almeno 14 caratteri.</p><div class="error" role="alert"></div><input type="text" name="username" value="${esc(me.username)}" autocomplete="username" hidden>${field('Password attuale','current','','password','autocomplete="current-password" required maxlength="256"')}${field('Nuova password','password','','password','autocomplete="new-password" required minlength="14" maxlength="256"')}${field('Ripeti la nuova password','confirm','','password','autocomplete="new-password" required minlength="14" maxlength="256"')}<button type="submit" class="btn btn-primary">Continua ${icon('arrow')}</button><button type="button" class="btn btn-text" data-action="logout-forced">Esci</button></form></main></div>`;
+ $('#app').innerHTML=`<div class="login-page"><aside class="login-art"><a class="brand" href="/"><img src="/favicon.svg" alt="">centralino</a><div><h1>Scegli la tua<br>password.</h1><p>La password iniziale è stata scelta da un amministratore.<br>Per continuare, impostane una tua.</p></div><small>La tua console VoIP · v0.6.6</small></aside><main class="login-panel"><form id="password-form" class="login-form"><div class="eyebrow">PRIMO ACCESSO</div><h2>Cambia la password.</h2><p>Ciao ${esc(me.displayName)}: almeno 14 caratteri.</p><div class="error" role="alert"></div><input type="text" name="username" value="${esc(me.username)}" autocomplete="username" hidden>${field('Password attuale','current','','password','autocomplete="current-password" required maxlength="256"')}${field('Nuova password','password','','password','autocomplete="new-password" required minlength="14" maxlength="256"')}${field('Ripeti la nuova password','confirm','','password','autocomplete="new-password" required minlength="14" maxlength="256"')}<button type="submit" class="btn btn-primary">Continua ${icon('arrow')}</button><button type="button" class="btn btn-text" data-action="logout-forced">Esci</button></form></main></div>`;
 }
-function loginPage(message=''){setMenu(false,false);stateEpoch++;drafts.clear();formMessages.clear();clearInterval(init.timer);$('#modal').close();data=null;csrf='';$('#app').innerHTML=`<div class="login-page"><aside class="login-art"><a class="brand" href="/"><img src="/favicon.svg" alt="">centralino</a><div><h1>Il tuo ufficio,<br>connesso.</h1><p>Ogni persona, ogni chiamata.<br>Le tue comunicazioni trovano casa.</p></div><small>La tua console VoIP · v0.6.5</small></aside><main class="login-panel"><form id="login-form" class="login-form"><div class="eyebrow">BENTORNATO AL TUO CENTRALINO</div><h2>Una connessione sicura.</h2><p>Accedi per gestire le comunicazioni del tuo ufficio.</p><div class="error" role="alert">${esc(message)}</div>${field('Nome utente','username','','text','autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64"')}${field('Password','password','','password','autocomplete="current-password" required maxlength="256"')}${field(mfaRequired?'Codice di autenticazione o recupero':'Codice 2FA (solo se attivo)','otp','','text','autocomplete="one-time-code" maxlength="19" autocapitalize="characters" spellcheck="false"'+(mfaRequired?' required':''),'Il codice TOTP cambia ogni 30 secondi. I codici di recupero sono monouso.')}<button type="submit" class="btn btn-primary">Accedi al centralino ${icon('arrow')}</button><p class="login-foot">Password dimenticata? Chiedi a un amministratore di reimpostarla (oppure usa <strong>npm run users</strong> sul server).</p></form></main></div>`;}
+function loginPage(message=''){setMenu(false,false);stateEpoch++;drafts.clear();formMessages.clear();clearInterval(init.timer);$('#modal').close();data=null;csrf='';$('#app').innerHTML=`<div class="login-page"><aside class="login-art"><a class="brand" href="/"><img src="/favicon.svg" alt="">centralino</a><div><h1>Il tuo ufficio,<br>connesso.</h1><p>Ogni persona, ogni chiamata.<br>Le tue comunicazioni trovano casa.</p></div><small>La tua console VoIP · v0.6.6</small></aside><main class="login-panel"><form id="login-form" class="login-form"><div class="eyebrow">BENTORNATO AL TUO CENTRALINO</div><h2>Una connessione sicura.</h2><p>Accedi per gestire le comunicazioni del tuo ufficio.</p><div class="error" role="alert">${esc(message)}</div>${field('Nome utente','username','','text','autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="64"')}${field('Password','password','','password','autocomplete="current-password" required maxlength="256"')}${field(mfaRequired?'Codice di autenticazione o recupero':'Codice 2FA (solo se attivo)','otp','','text','autocomplete="one-time-code" maxlength="19" autocapitalize="characters" spellcheck="false"'+(mfaRequired?' required':''),'Il codice TOTP cambia ogni 30 secondi. I codici di recupero sono monouso.')}<button type="submit" class="btn btn-primary">Accedi al centralino ${icon('arrow')}</button><p class="login-foot">Password dimenticata? Chiedi a un amministratore di reimpostarla (oppure usa <strong>npm run users</strong> sul server).</p></form></main></div>`;}
 boot();

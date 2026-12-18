@@ -1,4 +1,4 @@
-import { openSync, fstatSync, readSync, closeSync } from 'node:fs';
+import { openSync, statSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -61,18 +61,27 @@ function callFromRow(row,state) {
 }
 function prefix(fd,length){const bytes=Buffer.alloc(length);readSync(fd,bytes,0,length,0);return hash(bytes);}
 
+// Journals already read to the end, per store: while size, identity and times do not move there is nothing to do.
+const settled=new WeakMap();
+const signature=stat=>`${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 function ingestFile(store,folder) {
- const relative=`${folder}/Master.csv`;let fd;
- try{fd=openSync(join(store.dir,'asterisk','log',relative),'r');}catch(e){if(e.code==='ENOENT')return {available:false,imported:0,invalidRows:0,pendingBytes:0};throw e;}
+ const relative=`${folder}/Master.csv`,path=join(store.dir,'asterisk','log',relative);
+ if(!settled.has(store))settled.set(store,new Map());
+ const done=settled.get(store),known=done.get(relative);
+ if(known){const now=statSync(path,{bigint:true,throwIfNoEntry:false});if(now&&signature(now)===known.signature)return {...known.result,imported:0};done.delete(relative);}
+ let fd;
+ try{fd=openSync(path,'r');}catch(e){if(e.code==='ENOENT')return {available:false,imported:0,invalidRows:0,pendingBytes:0};throw e;}
  try{
+  const before=signature(fstatSync(fd,{bigint:true}));
+  const settle=(result,end)=>{if(end===stat.size)done.set(relative,{signature:before,result});return result;};
   const stat=fstatSync(fd),previous=store.get('cdrImportStatus:'+relative)||{invalidRows:0,lastRecordAt:null,lastImportedAt:null,lastError:null};
   let cursor=store.get('cdrCursors')?.[relative]||store.get('cdrCursor')||{};
   if(cursor.version!==parserVersion||cursor.path!==relative||cursor.inode!==stat.ino||cursor.device!==stat.dev||!Number.isSafeInteger(cursor.offset)||cursor.offset<0||cursor.offset>stat.size||!cursor.prefixLength||prefix(fd,cursor.prefixLength)!==cursor.prefix)cursor={offset:0};
   const start=cursor.offset,buffer=Buffer.alloc(Math.min(1024*1024,stat.size-start));
-  if(!buffer.length)return {...previous,available:true,source:relative,imported:0,pendingBytes:0};
+  if(!buffer.length)return settle({...previous,available:true,source:relative,imported:0,pendingBytes:0},start);
   const bytes=readSync(fd,buffer,0,buffer.length,start),batch=records(buffer.subarray(0,bytes));
-  if(!batch.consumed)return {...previous,available:true,source:relative,imported:0,pendingBytes:stat.size-start};
-  const state=store.get('state'),cutoff=Date.now()-state.settings.retentionDays*86400000;let imported=0,invalid=0,valid=0,lastRecordAt=previous.lastRecordAt;
+  if(!batch.consumed)return settle({...previous,available:true,source:relative,imported:0,pendingBytes:stat.size-start},start+bytes);
+  const state=store.peek('state'),cutoff=Date.now()-state.settings.retentionDays*86400000;let imported=0,invalid=0,valid=0,lastRecordAt=previous.lastRecordAt;
   store.db.exec('BEGIN IMMEDIATE');
   try{
    for(const line of batch.rows){
@@ -88,7 +97,7 @@ function ingestFile(store,folder) {
    store.put('cdrCursor',checkpoint);store.put('cdrCursors',{...store.get('cdrCursors'),[relative]:checkpoint});
    const status={invalidRows:previous.invalidRows+invalid,lastRecordAt,lastImportedAt:imported?new Date().toISOString():previous.lastImportedAt,lastError:invalid?'Asterisk ha prodotto record non leggibili. Verifica la configurazione del registro.':valid?null:previous.lastError};
    store.put('cdrImportStatus:'+relative,status);store.db.exec('COMMIT');
-   return {...status,available:true,source:relative,imported,pendingBytes:stat.size-offset};
+   return settle({...status,available:true,source:relative,imported,pendingBytes:stat.size-offset},start+bytes);
   }catch(e){store.db.exec('ROLLBACK');throw e;}
  }finally{closeSync(fd);}
 }
